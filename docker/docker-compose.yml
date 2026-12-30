@@ -1,0 +1,138 @@
+version: "3.8"
+
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    container_name: automl-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://automl:automl@postgres:5432/automl
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - SECRET_KEY=${SECRET_KEY:-production-secret-key-change-me}
+    volumes:
+      - backend-uploads:/app/uploads
+      - backend-models:/app/saved_models
+      - backend-reports:/app/reports
+      - backend-experiments:/app/experiments
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - automl-network
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    container_name: automl-frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+    depends_on:
+      - backend
+    networks:
+      - automl-network
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    container_name: automl-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - automl-network
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: automl-postgres
+    environment:
+      - POSTGRES_USER=automl
+      - POSTGRES_PASSWORD=automl
+      - POSTGRES_DB=automl
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - automl-network
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: automl-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - automl-network
+    restart: unless-stopped
+
+  mlflow:
+    image: python:3.11-slim
+    container_name: automl-mlflow
+    command: >
+      bash -c "pip install mlflow psycopg2-binary && 
+               mlflow server 
+               --backend-store-uri postgresql://automl:automl@postgres:5432/mlflow 
+               --default-artifact-root /mlflow/artifacts 
+               --host 0.0.0.0 
+               --port 5000"
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-artifacts:/mlflow/artifacts
+    depends_on:
+      - postgres
+    networks:
+      - automl-network
+    restart: unless-stopped
+
+  celery-worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    container_name: automl-celery
+    command: celery -A app.core.celery worker --loglevel=info --concurrency=2
+    environment:
+      - DATABASE_URL=postgresql://automl:automl@postgres:5432/automl
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+    volumes:
+      - backend-uploads:/app/uploads
+      - backend-models:/app/saved_models
+    depends_on:
+      - redis
+      - postgres
+    networks:
+      - automl-network
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:
+  mlflow-artifacts:
+  backend-uploads:
+  backend-models:
+  backend-reports:
+  backend-experiments:
+
+networks:
+  automl-network:
+    driver: bridge
